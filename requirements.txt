@@ -11,4 +11,4 @@ cfonts
 httpx
 google_play_scraper
 flask
-
+python-telegram-bot
