@@ -525,9 +525,9 @@ def format_success(uid, name, exp, extra=""):
 async def _update_msg_with_name(msg, uid, jwt, exp, extra):
     global _shared_session
     if not _shared_session: _shared_session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=100, ssl=False))
-    pinfo = await fetch_player_name_async(_shared_session, uid, jwt)
-    if pinfo and pinfo.get("name"):
-        try: await msg.edit_text(format_success(uid, pinfo["name"], exp, extra))
+    name = await fetch_player_name_async(_shared_session, uid, jwt)
+    if name:
+        try: await msg.edit_text(format_success(uid, name, exp, extra))
         except: pass
 
 # ===============================================================
@@ -535,6 +535,7 @@ async def _update_msg_with_name(msg, uid, jwt, exp, extra):
 # ===============================================================
 async def cmd_start(update, ctx):
     if is_admin(update):
+        await cmd_help(update, ctx)
         if bot_started: return await update.message.reply_text("⚠️ البوت يعمل بالفعل!")
         msg = await update.message.reply_text("⚡ جاري التحميل...")
         ok, res = await start_all_accounts(progress_cb=lambda t: msg.edit_text(t))
@@ -542,7 +543,27 @@ async def cmd_start(update, ctx):
     await update.message.reply_text("👋 أهلاً! /help")
 
 async def cmd_help(update, ctx):
-    await update.message.reply_text("🤖 الأوامر:\n/spam <id>\n/stop <id>\n/status\n/list\n/ON\n/OFF\n/help")
+    await update.message.reply_text(
+        "🤖 أوامر البوت المتاحة\n\n"
+        "📌 أوامر عامة:\n"
+        "┌ /id\n"
+        "└─ 🆔 عرض آيدي المحادثة الحالية\n\n"
+        "👤 أوامر المستخدمين:\n"
+        "┌ /spam <id>\n"
+        "├ /stop <id>\n"
+        "├─ 🛑 إيقاف جميع عمليات السبام على ايدي\n"
+        "├ /status\n"
+        "├─ 📊 عرض الحالة الحقيقية\n"
+        "├ /list\n"
+        "└─ 📋 عرض قائمة المقبورين\n\n"
+        "ℹ️ معلومات:\n"
+        f"├ ⏳ مدة الخدمة: {SERVICE_DAYS} يوم\n"
+        "└ 👮 الأدمن المسموح: @patron1_16\n\n"
+        "💡 مثال:\n/spam 123456789"
+    )
+
+async def cmd_id(update, ctx):
+    await update.message.reply_text(f"🆔 User: {update.effective_user.id}\n💬 Chat: {update.effective_chat.id}\n📝 Type: {update.effective_chat.type}")
 
 async def cmd_spam(update, ctx):
     if not is_authorized(update): return await update.message.reply_text("🚫 مرفوض")
@@ -554,10 +575,9 @@ async def cmd_spam(update, ctx):
     r3 = await _start_loop(uid, visit_loops, visit_spam_loop)
     if all(r not in ("started", "already_running") for r in (r1, r2, r3)): return await update.message.reply_text("❌ فشل التشغيل!")
     spam_graveyard[uid] = {"expires_at": exp, "added_at": time.time()}
-    extra = f"📨J:{r1} 👥F:{r2} 👁️V:{r3}"
-    msg = await update.message.reply_text(format_success(uid, "الحساب", exp, extra))
+    msg = await update.message.reply_text(format_success(uid, "الحساب", exp))
     jwt = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
-    if jwt: asyncio.create_task(_update_msg_with_name(msg, uid, jwt, exp, extra))
+    if jwt: asyncio.create_task(_update_msg_with_name(msg, uid, jwt, exp))
 
 async def cmd_stop(update, ctx):
     if not is_admin(update): return await update.message.reply_text("🚫 مرفوض")
@@ -579,17 +599,8 @@ async def cmd_list(update, ctx):
         j = f"🔥{join_loops.get(uid, {}).get('count', 0)}" if uid in join_loops else "💤"
         f = f"🔥{friend_loops.get(uid, {}).get('count', 0)}" if uid in friend_loops else "💤"
         v = f"🔥{visit_loops.get(uid, {}).get('count', 0)}" if uid in visit_loops else "💤"
-        rem = int(info.get("expires_at", 0) - time.time())
-        lines.append(f"{i}. {uid} — J:{j} F:{f} V:{v} — {rem//86400}ي {(rem%86400)//3600}س" if rem > 0 else f"{i}. {uid} — انتهى")
+        lines.append(f"{i}. {uid} — J:{j} F:{f} V:{v}")
     await update.message.reply_text("\n".join(lines))
-
-async def cmd_ON(update, ctx):
-    if is_admin(update) and update.effective_chat.type in ("group", "supergroup"):
-        active_groups[str(update.effective_chat.id)] = True
-        await update.message.reply_text("✅ تم التفعيل")
-
-async def cmd_OFF(update, ctx):
-    if is_admin(update): active_groups.pop(str(update.effective_chat.id), None); await update.message.reply_text("❌ ألغي")
 
 # ===============================================================
 # MAIN
@@ -598,12 +609,11 @@ def main():
     app = Application.builder().token(TELEGRAM_TOKEN).concurrent_updates(True).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("id", cmd_id))
     app.add_handler(CommandHandler("spam", cmd_spam))
     app.add_handler(CommandHandler("stop", cmd_stop))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("list", cmd_list))
-    app.add_handler(CommandHandler("ON", cmd_ON))
-    app.add_handler(CommandHandler("OFF", cmd_OFF))
     logger.info("✅ يعمل")
     app.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)
 
