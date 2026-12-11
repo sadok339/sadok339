@@ -1108,18 +1108,7 @@ async def cmd_spam(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "added_by": update.effective_user.id, "mode": "all"
     }
 
-    target_name = None
-    jwt_token = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
-    if jwt_token:
-        info_msg = await update.message.reply_text("🔍 جاري جلب بيانات الحساب...")
-        try:
-            pinfo = await fetch_player_name_async(target_uid, jwt_token)
-            if pinfo: target_name = pinfo["name"]
-        except Exception as e:
-            logger.warning(f"[SPAM] fetch name failed: {e}")
-        try: await info_msg.delete()
-        except Exception: pass
-
+    # 1. نشغلو السبام في الخلفية فوراً
     r_join   = await _start_join_loop(target_uid, expires_at)
     r_friend = await _start_friend_loop(target_uid, expires_at)
     r_visit  = await _start_visit_loop(target_uid, expires_at)
@@ -1145,12 +1134,16 @@ async def cmd_spam(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"👁️ Visit: {icon(r_visit)}\n"
         f"📊 متصل: {online_join} | 🔑 JWT: {online_jwt} | 🌐 API: {online_api}"
     )
-    await update.message.reply_text(
-        format_spam_success(
-            target_uid, target_name, expires_at, extra,
-            show_stats=is_admin(update)
-        )
+    
+    # 2. نبعثو الرد الفوري هنا (بلا ما نسنّاو الاسم) - الحساب كاسم افتراضي
+    msg = await update.message.reply_text(
+        format_spam_success(target_uid, "الحساب", expires_at, extra, show_stats=is_admin(update))
     )
+    
+    # 3. نطلقو جلب الاسم في الخلفية (باش يعدل الرسالة كي يلقاه)
+    jwt_token = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
+    if jwt_token:
+        asyncio.create_task(_update_msg_with_name(msg, target_uid, jwt_token, expires_at, extra, is_admin(update)))
 
 async def cmd_join(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if guard_disabled(update):
@@ -1165,21 +1158,19 @@ async def cmd_join(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     expires_at = time.time() + SERVICE_DAYS * 86400
     spam_graveyard[target_uid] = {"added_at": time.time(), "expires_at": expires_at,
                                    "added_by": update.effective_user.id, "mode": "join"}
-    target_name = None
-    jwt_token = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
-    if jwt_token:
-        try:
-            pinfo = await fetch_player_name_async(target_uid, jwt_token)
-            if pinfo: target_name = pinfo["name"]
-        except Exception: pass
+    
     r = await _start_join_loop(target_uid, expires_at)
     if r == "no_accounts":
         await update.message.reply_text("❌ لا حسابات Online. تحقق من /start."); return
+    
     extra = "✅ Join بدأ" if r == "started" else "⚠️ يعمل مسبقاً"
-    await update.message.reply_text(
-        format_spam_success(target_uid, target_name, expires_at, extra,
-                            show_stats=is_admin(update))
+    msg = await update.message.reply_text(
+        format_spam_success(target_uid, "الحساب", expires_at, extra, show_stats=is_admin(update))
     )
+    
+    jwt_token = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
+    if jwt_token:
+        asyncio.create_task(_update_msg_with_name(msg, target_uid, jwt_token, expires_at, extra, is_admin(update)))
 
 async def cmd_friend(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if guard_disabled(update):
@@ -1194,21 +1185,19 @@ async def cmd_friend(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     expires_at = time.time() + SERVICE_DAYS * 86400
     spam_graveyard[target_uid] = {"added_at": time.time(), "expires_at": expires_at,
                                    "added_by": update.effective_user.id, "mode": "friend"}
-    target_name = None
-    jwt_token = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
-    if jwt_token:
-        try:
-            pinfo = await fetch_player_name_async(target_uid, jwt_token)
-            if pinfo: target_name = pinfo["name"]
-        except Exception: pass
+    
     r = await _start_friend_loop(target_uid, expires_at)
     if r == "no_jwt":
         await update.message.reply_text("❌ لا حسابات صالحة. تحقق من acc.txt وأعد /start."); return
+    
     extra = "✅ Friend بدأ (API)" if r == "started" else "⚠️ يعمل مسبقاً"
-    await update.message.reply_text(
-        format_spam_success(target_uid, target_name, expires_at, extra,
-                            show_stats=is_admin(update))
+    msg = await update.message.reply_text(
+        format_spam_success(target_uid, "الحساب", expires_at, extra, show_stats=is_admin(update))
     )
+    
+    jwt_token = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
+    if jwt_token:
+        asyncio.create_task(_update_msg_with_name(msg, target_uid, jwt_token, expires_at, extra, is_admin(update)))
 
 async def cmd_visit(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if guard_disabled(update):
@@ -1223,20 +1212,54 @@ async def cmd_visit(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     expires_at = time.time() + SERVICE_DAYS * 86400
     spam_graveyard[target_uid] = {"added_at": time.time(), "expires_at": expires_at,
                                    "added_by": update.effective_user.id, "mode": "visit"}
-    target_name = None
-    jwt_token = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
-    if jwt_token:
-        try:
-            pinfo = await fetch_player_name_async(target_uid, jwt_token)
-            if pinfo: target_name = pinfo["name"]
-        except Exception: pass
+    
     r = await _start_visit_loop(target_uid, expires_at)
     if r == "no_jwt":
         await update.message.reply_text("❌ لا حسابات JWT. تحقق من acc.txt وأعد /start."); return
+    
     extra = "✅ Visit بدأ" if r == "started" else "⚠️ يعمل مسبقاً"
-    await update.message.reply_text(
-        format_spam_success(target_uid, target_name, expires_at, extra,
-                            show_stats=is_admin(update))
+    msg = await update.message.reply_text(
+        format_spam_success(target_uid, "الحساب", expires_at, extra, show_stats=is_admin(update))
+    )
+    
+    jwt_token = next((a["jwt"] for a in loaded_accounts if a.get("jwt")), None)
+    if jwt_token:
+        asyncio.create_task(_update_msg_with_name(msg, target_uid, jwt_token, expires_at, extra, is_admin(update)))
+
+async def _update_msg_with_name(msg, target_uid, jwt_token, expires_at, extra, show_stats):
+    try:
+        pinfo = await fetch_player_name_async(target_uid, jwt_token)
+        if pinfo and pinfo.get("name"):
+            new_text = format_spam_success(target_uid, pinfo["name"], expires_at, extra, show_stats)
+            await msg.edit_text(new_text)
+    except Exception as e:
+        logger.warning(f"Failed to update name in background: {e}")
+
+# ===============================================================
+# /rmfriend
+# ===============================================================
+async def cmd_rmfriend(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update):
+        await update.message.reply_text("🤣 ليس لديك صلاحية"); return
+    if not ctx.args or not ctx.args[0].isdigit():
+        await update.message.reply_text("📖 /rmfriend <uid>"); return
+    if not loaded_accounts:
+        await update.message.reply_text("❌ لا حسابات. أرسل /start أولاً."); return
+    target_uid = ctx.args[0]
+    msg = await update.message.reply_text(
+        f"🔄 جاري حذف الصداقة مع {target_uid} من جميع الحسابات..."
+    )
+    ok_count = 0
+    tasks = [_api_remove_friend_async(acc["uid"], acc["password"], target_uid)
+             for acc in loaded_accounts]
+    results = await asyncio.gather(*tasks, return_exceptions=True)
+    for r in results:
+        if r is True: ok_count += 1
+    await msg.edit_text(
+        f"✅ اكتمل حذف الصداقة\n\n"
+        f"┌ الهدف: {target_uid}\n"
+        f"├─ نجح: {ok_count}/{len(loaded_accounts)}\n"
+        f"└─ فشل: {len(loaded_accounts) - ok_count}"
     )
 
 # ===============================================================
@@ -1401,6 +1424,7 @@ def main():
     app.add_handler(CommandHandler("join",     cmd_join))
     app.add_handler(CommandHandler("friend",   cmd_friend))
     app.add_handler(CommandHandler("visit",    cmd_visit))
+    app.add_handler(CommandHandler("rmfriend", cmd_rmfriend))
     app.add_handler(CommandHandler("ON",       cmd_ON))
     app.add_handler(CommandHandler("OFF",      cmd_OFF))
     app.add_handler(CommandHandler("groups",   cmd_groups))
