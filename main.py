@@ -201,8 +201,10 @@ async def send_friend_async(session, target_uid, token):
             timeout=aiohttp.ClientTimeout(total=15)
         ) as r:
             data = await r.read()
+            logger.debug(f"[FRIEND] status={r.status} len={len(data)} target={target_uid}")
             return r.status == 200 and len(data) > 0
     except Exception as e:
+        logger.warning(f"[FRIEND] err: {e}")
         return False
 
 async def send_visit_async(session, target_uid, token):
@@ -303,7 +305,7 @@ async def fetch_player_name_async(session, uid, jwt):
         body = _pb_enc(_pb({1: int(uid), 2: 7}))
         H = {"Authorization": f"Bearer {jwt}", "X-Unity-Version": "2018.4.12f1", "X-GA": "v1 1", "ReleaseVersion": "OB55",
              "X-GA-SV": str(int(time.time())), "Content-Type": "application/x-www-form-urlencoded"}
-        async with session.post("https://clientbp.ppmainecoonghj.com/GetPlayerPersonalShow", data=body, headers=H, ssl=False, timeout=aiohttp.ClientTimeout(total=10)) as r:
+        async with session.post("https://clientbp.ppmainecoonghj.com/GetPlayerPersonalShow", data=body, headers=H, ssl=False, timeout=10) as r:
             if r.status == 200:
                 content = await r.read()
                 f = _pb_parse(_pb_dec(content[64:]) if len(content) > 64 else content)
@@ -528,15 +530,12 @@ def is_authorized(u): return is_admin(u) or str(u.effective_chat.id) in active_g
 def format_success(uid, name, exp):
     exp_str = datetime.fromtimestamp(exp).strftime("%Y-%m-%d %H:%M")
     name_display = name if name else "الحساب"
-    
     j_icon = "✅ بدأ" if uid in join_loops else "❌ لا"
     f_icon = "✅ بدأ" if uid in friend_loops else "❌ لا"
     v_icon = "✅ بدأ" if uid in visit_loops else "❌ لا"
-    
     online_count = sum(1 for a in loaded_accounts if a.get("online_writer"))
     jwt_count = sum(1 for a in loaded_accounts if a.get("jwt"))
     api_count = sum(1 for a in loaded_accounts if a.get("password"))
-
     return (
         f"✅ تم تشغيل الخدمة بنجاح\n\n"
         f"┌ {name_display}\n"
@@ -564,15 +563,13 @@ async def _update_msg_with_name(msg, uid, jwt, exp):
 # ===============================================================
 async def cmd_start(update, ctx):
     if is_admin(update):
+        await cmd_help(update, ctx)
         if bot_started: return await update.message.reply_text("⚠️ البوت يعمل بالفعل!")
         msg = await update.message.reply_text("⚡ جاري التحميل...")
-        
         async def progress(text):
             try: await msg.edit_text(text)
             except: pass
-            
         ok, res = await start_all_accounts(progress_cb=progress)
-        
         final_text = (
             f"⚡ تحميل متوازي (15x)\n\n"
             f"📊 {login_progress['done']}/{login_progress['total']}\n"
