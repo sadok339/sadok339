@@ -10,19 +10,16 @@ try:
 except Exception:
     pass
 
-import requests
 import aiohttp
 from telegram import Update
 from telegram.ext import Application, CommandHandler, ContextTypes
 from Crypto.Cipher import AES
 from Crypto.Util.Padding import pad
-
 from login_engine import do_login
 
 try:
     from xC4 import *
     from xP import JoinSq, OpenCh, MsqSq, ExitSq
-    from Pb2 import DEcwHisPErMsG_pb2
     CORE_OK = True
 except Exception as e:
     print(f"[WARN] Core imports: {e}")
@@ -204,10 +201,8 @@ async def send_friend_async(session, target_uid, token):
             timeout=aiohttp.ClientTimeout(total=15)
         ) as r:
             data = await r.read()
-            logger.debug(f"[FRIEND] status={r.status} len={len(data)} target={target_uid}")
             return r.status == 200 and len(data) > 0
     except Exception as e:
-        logger.warning(f"[FRIEND] err: {e}")
         return False
 
 async def send_visit_async(session, target_uid, token):
@@ -392,18 +387,31 @@ async def start_all_accounts(progress_cb=None):
     total = len(accounts)
     login_progress.update({"total": total, "done": 0, "success": 0, "failed": 0, "current": [], "started_at": time.time()})
     sem, lock, results = asyncio.Semaphore(MAX_CONCURRENT_LOGINS), asyncio.Lock(), {"success": [], "failed": []}
+    
     async def reporter():
+        last_msg_time = 0
         while login_progress["done"] < total:
-            if progress_cb:
-                elapsed = time.time() - login_progress["started_at"]
-                await progress_cb(f"⚡ تحميل... {login_progress['done']}/{total} | ✅ {login_progress['success']} | ❌ {login_progress['failed']}")
-            await asyncio.sleep(3)
+            now = time.time()
+            if progress_cb and now - last_msg_time >= 3:
+                last_msg_time = now
+                elapsed = now - login_progress["started_at"]
+                speed = login_progress["done"] / elapsed if elapsed > 0 else 0
+                try: 
+                    await progress_cb(
+                        f"⚡ تحميل متوازي ({MAX_CONCURRENT_LOGINS}x)\n\n"
+                        f"📊 {login_progress['done']}/{total}\n"
+                        f"✅ نجح: {login_progress['success']} | ❌ فشل: {login_progress['failed']}\n"
+                        f"⚡ {speed:.1f} حساب/ث | ⏱️ {int(elapsed)}s"
+                    )
+                except Exception: pass
+            await asyncio.sleep(2)
+            
     rep = asyncio.create_task(reporter())
     await asyncio.gather(*[_login_worker(_shared_session, sem, acc, i, results, lock) for i, acc in enumerate(accounts)], return_exceptions=True)
     rep.cancel()
     loaded_accounts = results["success"]; bot_started = len(loaded_accounts) > 0
     elapsed = time.time() - login_progress["started_at"]
-    return True, f"📊 النتيجة:\n✅ نجح: {len(loaded_accounts)}/{total}\n❌ فشل: {len(results['failed'])}\n🟢 Online: {sum(1 for a in loaded_accounts if a.get('online_writer'))}\n🔑 JWT: {sum(1 for a in loaded_accounts if a.get('jwt'))}\n⏱️ {elapsed:.1f}s"
+    return True, f"📊 النتيجة النهائية:\n\n✅ نجح: {len(loaded_accounts)}/{total}\n❌ فشل: {len(results['failed'])}\n🟢 Online: {sum(1 for a in loaded_accounts if a.get('online_writer'))}\n🔑 JWT: {sum(1 for a in loaded_accounts if a.get('jwt'))}\n⏱️ {elapsed:.1f}s | ⚡ {total/elapsed:.1f} حساب/ث"
 
 # ===============================================================
 # CONNECTORS
@@ -517,17 +525,38 @@ async def build_join_request_packet(uid, key, iv):
 def is_admin(u): return u.effective_user and u.effective_user.id == ADMIN_ID
 def is_authorized(u): return is_admin(u) or str(u.effective_chat.id) in active_groups
 
-def format_success(uid, name, exp, extra=""):
+def format_success(uid, name, exp):
     exp_str = datetime.fromtimestamp(exp).strftime("%Y-%m-%d %H:%M")
-    base = f"✅ تم التشغيل: {name or 'الحساب'} | `{uid}`\n⏳ ينتهي: {exp_str}"
-    return base + (f"\n\n{extra}" if extra else "")
+    name_display = name if name else "الحساب"
+    
+    j_icon = "✅ بدأ" if uid in join_loops else "❌ لا"
+    f_icon = "✅ بدأ" if uid in friend_loops else "❌ لا"
+    v_icon = "✅ بدأ" if uid in visit_loops else "❌ لا"
+    
+    online_count = sum(1 for a in loaded_accounts if a.get("online_writer"))
+    jwt_count = sum(1 for a in loaded_accounts if a.get("jwt"))
+    api_count = sum(1 for a in loaded_accounts if a.get("password"))
 
-async def _update_msg_with_name(msg, uid, jwt, exp, extra):
+    return (
+        f"✅ تم تشغيل الخدمة بنجاح\n\n"
+        f"┌ {name_display}\n"
+        f"├─ ايدي الحساب: {uid}\n"
+        f"├─ الحالة: running\n"
+        f"├─\n"
+        f"└─ ينتهي في: {exp_str}\n\n"
+        f"📨 Join: {j_icon}\n"
+        f"👥 Friend: {f_icon}\n"
+        f"👁️ Visit: {v_icon}\n"
+        f"🔑 JWT: {jwt_count} | 🌐 API: {api_count}\n"
+        f"📊 متصل: {online_count}"
+    )
+
+async def _update_msg_with_name(msg, uid, jwt, exp):
     global _shared_session
     if not _shared_session: _shared_session = aiohttp.ClientSession(connector=aiohttp.TCPConnector(limit=100, ssl=False))
-    name = await fetch_player_name_async(_shared_session, uid, jwt)
-    if name:
-        try: await msg.edit_text(format_success(uid, name, exp, extra))
+    pinfo = await fetch_player_name_async(_shared_session, uid, jwt)
+    if pinfo and pinfo.get("name"):
+        try: await msg.edit_text(format_success(uid, pinfo["name"], exp))
         except: pass
 
 # ===============================================================
@@ -535,11 +564,22 @@ async def _update_msg_with_name(msg, uid, jwt, exp, extra):
 # ===============================================================
 async def cmd_start(update, ctx):
     if is_admin(update):
-        await cmd_help(update, ctx)
         if bot_started: return await update.message.reply_text("⚠️ البوت يعمل بالفعل!")
         msg = await update.message.reply_text("⚡ جاري التحميل...")
-        ok, res = await start_all_accounts(progress_cb=lambda t: msg.edit_text(t))
-        return await msg.edit_text(res)
+        
+        async def progress(text):
+            try: await msg.edit_text(text)
+            except: pass
+            
+        ok, res = await start_all_accounts(progress_cb=progress)
+        
+        final_text = (
+            f"⚡ تحميل متوازي (15x)\n\n"
+            f"📊 {login_progress['done']}/{login_progress['total']}\n"
+            f"✅ نجح: {login_progress['success']} | ❌ فشل: {login_progress['failed']}\n"
+            f"⚡ {res.split('⚡ ')[-1]}"
+        )
+        return await msg.edit_text(final_text)
     await update.message.reply_text("👋 أهلاً! /help")
 
 async def cmd_help(update, ctx):
