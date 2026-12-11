@@ -1019,6 +1019,15 @@ def format_spam_success(target_uid, target_name, expires_at, extra="", show_stat
         base += f"\n\n{extra}"
     return base
 
+async def _update_msg_with_name(msg, target_uid, jwt_token, expires_at, extra, show_stats):
+    try:
+        pinfo = await fetch_player_name_async(target_uid, jwt_token)
+        if pinfo and pinfo.get("name"):
+            new_text = format_spam_success(target_uid, pinfo["name"], expires_at, extra, show_stats)
+            await msg.edit_text(new_text)
+    except Exception as e:
+        logger.warning(f"Failed to update name in background: {e}")
+
 # ===============================================================
 # HANDLERS
 # ===============================================================
