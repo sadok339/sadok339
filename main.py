@@ -270,13 +270,26 @@ async def start_all_accounts():
     global loaded_accounts, bot_started
     accounts = load_accounts_from_file()
     if not accounts: return False, "❌ ملف acc.txt فارغ!"
-    sem, results = asyncio.Semaphore(MAX_CONCURRENT_LOGINS), []
-    async def worker(a): 
-        async with sem: results.append(await login_one_account(a, 0))
+    
+    sem, success, failed = asyncio.Semaphore(MAX_CONCURRENT_LOGINS), 0, 0
+    async def worker(a):
+        nonlocal success, failed
+        async with sem:
+            if await login_one_account(a, 0):
+                success += 1
+                loaded_accounts.append(a)
+            else:
+                failed += 1
+                
     await asyncio.gather(*[worker(a) for a in accounts])
-    loaded_accounts = [a for a, ok in zip(accounts, results) if ok]
     bot_started = len(loaded_accounts) > 0
-    return True, f"✅ تم تحميل {len(loaded_accounts)}/{len(accounts)} حساب"
+    
+    msg = (
+        f"📊 النتيجة النهائية:\n\n"
+        f"✅ نجح: {success}/{len(accounts)}\n"
+        f"❌ فشل: {failed}\n"
+    )
+    return True, msg
 
 # ================= CONNECTORS =================
 async def online_connector(acc):
@@ -393,15 +406,41 @@ async def _update_msg_with_name(msg, uid, jwt, exp, extra):
 
 # ================= HANDLERS =================
 async def cmd_start(update, ctx):
+    # 1. نطلعو الأوامر
+    await cmd_help(update, ctx)
+    
+    # 2. إذا كان أدمن، نبداو التحميل
     if is_admin(update):
         if bot_started: return await update.message.reply_text("⚠️ البوت يعمل بالفعل!")
         msg = await update.message.reply_text("⚡ جاري التحميل...")
         ok, res = await start_all_accounts()
         return await msg.edit_text(res)
-    await update.message.reply_text("👋 أهلاً! /help")
+    
+    await update.message.reply_text("👋 أهلاً!")
 
 async def cmd_help(update, ctx):
-    await update.message.reply_text("🤖 الأوامر:\n/spam <id>\n/stop <id>\n/status\n/list")
+    await update.message.reply_text(
+        "🤖 أوامر البوت المتاحة\n\n"
+        "📌 أوامر عامة:\n"
+        "┌ /id\n"
+        "└─ 🆔 عرض آيدي المحادثة الحالية\n\n"
+        "👤 أوامر المستخدمين:\n"
+        "┌ /spam <id>\n"       
+        "├ /stop <id>\n"
+        "├─ 🛑 إيقاف جميع عمليات السبام على ايدي\n"
+        "├ /status\n"
+        "├─ 📊 عرض الحالة الحقيقية\n"
+        "├ /list\n"
+        "└─ 📋 عرض قائمة المقبورين\n\n"
+        "ℹ️ معلومات:\n"
+        f"├ ⏳ مدة الخدمة: {SERVICE_DAYS} يوم\n"
+        "└ 👮 الأدمن المسموح: @patron1_16\n\n"
+        "💡 مثال:\n/spam 123456789"
+    )
+
+async def cmd_id(update, ctx):
+    chat = update.effective_chat; user = update.effective_user
+    await update.message.reply_text(f"🆔 User: {user.id}\n💬 Chat: {chat.id}\n📝 Type: {chat.type}")
 
 async def cmd_spam(update, ctx):
     if not is_authorized(update): return await update.message.reply_text("🚫 مرفوض")
@@ -437,7 +476,6 @@ async def cmd_status(update, ctx):
              f"📨 Join: {len(join_loops)}", f"👥 Friend: {len(friend_loops)}", f"👁️ Visit: {len(visit_loops)}"]
     await update.message.reply_text("\n".join(lines))
 
-# ================= /list الجديد =================
 async def cmd_list(update, ctx):
     if not is_admin(update): return await update.message.reply_text("🚫 مرفوض")
     if not spam_graveyard: return await update.message.reply_text("📭 قائمة السبام فارغة.")
@@ -468,6 +506,7 @@ def main():
     app = Application.builder().token(TELEGRAM_TOKEN).concurrent_updates(True).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("help", cmd_help))
+    app.add_handler(CommandHandler("id", cmd_id))
     app.add_handler(CommandHandler("spam", cmd_spam))
     app.add_handler(CommandHandler("stop", cmd_stop))
     app.add_handler(CommandHandler("status", cmd_status))
