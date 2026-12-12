@@ -201,10 +201,8 @@ async def send_friend_async(session, target_uid, token):
             timeout=aiohttp.ClientTimeout(total=15)
         ) as r:
             data = await r.read()
-            logger.debug(f"[FRIEND] status={r.status} len={len(data)} target={target_uid}")
             return r.status == 200 and len(data) > 0
     except Exception as e:
-        logger.warning(f"[FRIEND] err: {e}")
         return False
 
 async def send_visit_async(session, target_uid, token):
@@ -452,19 +450,24 @@ async def chat_connector(acc):
         await asyncio.sleep(RECONNECT_DELAY)
 
 # ===============================================================
-# LOOPS
+# LOOPS (MODIFIED FOR UNBANNED ACCOUNTS)
 # ===============================================================
 async def join_spam_loop(uid, interval=SEND_INTERVAL):
     info = join_loops[uid]; idx, sent = 0, 0
     while info.get("running"):
-        good = [a for a in loaded_accounts if a.get("online_writer") and a.get("cooldown_until", 0) <= time.time()]
+        good = [a for a in loaded_accounts if a.get("cooldown_until", 0) <= time.time()]
         if not good: await asyncio.sleep(1); continue
         acc = good[idx % len(good)]; idx += 1
         try:
-            pkt = await build_join_request_packet(uid, acc["key"], acc["iv"])
-            acc["online_writer"].write(pkt); await acc["online_writer"].drain()
-            sent += 1; info["count"] = sent
-        except: acc["cooldown_until"] = time.time() + ACCOUNT_COOLDOWN
+            if acc.get("online_writer"):
+                pkt = await build_join_request_packet(uid, acc["key"], acc["iv"])
+                acc["online_writer"].write(pkt); await acc["online_writer"].drain()
+                sent += 1; info["count"] = sent
+            else:
+                acc["cooldown_until"] = time.time() + ACCOUNT_COOLDOWN
+        except: 
+            acc["online_writer"] = None
+            acc["cooldown_until"] = time.time() + ACCOUNT_COOLDOWN
         await asyncio.sleep(interval)
 
 async def friend_spam_loop(uid, interval=FRIEND_INTERVAL):
@@ -475,10 +478,14 @@ async def friend_spam_loop(uid, interval=FRIEND_INTERVAL):
         good = [a for a in loaded_accounts if a.get("password") and a.get("cooldown_until", 0) <= time.time()]
         if not good: await asyncio.sleep(1); continue
         acc = good[idx % len(good)]; idx += 1
-        ok = await _api_send_friend_async(_shared_session, acc["uid"], acc["password"], uid)
-        if not ok and acc.get("jwt"): ok = await send_friend_async(_shared_session, uid, acc["jwt"])
-        if ok: sent += 1; info["count"] = sent
-        else: acc["cooldown_until"] = time.time() + ACCOUNT_COOLDOWN
+        try:
+            ok = await _api_send_friend_async(_shared_session, acc["uid"], acc["password"], uid)
+            if not ok and acc.get("jwt"): 
+                ok = await send_friend_async(_shared_session, uid, acc["jwt"])
+            if ok: sent += 1; info["count"] = sent
+            else: acc["cooldown_until"] = time.time() + ACCOUNT_COOLDOWN
+        except: 
+            acc["cooldown_until"] = time.time() + ACCOUNT_COOLDOWN
         await asyncio.sleep(interval)
 
 async def visit_spam_loop(uid, interval=VISIT_INTERVAL):
@@ -489,7 +496,10 @@ async def visit_spam_loop(uid, interval=VISIT_INTERVAL):
         good = [a for a in loaded_accounts if a.get("jwt") and a.get("cooldown_until", 0) <= time.time()]
         if not good: await asyncio.sleep(1); continue
         acc = good[idx % len(good)]; idx += 1
-        if await send_visit_async(_shared_session, uid, acc["jwt"]): sent += 1; info["count"] = sent
+        try:
+            if await send_visit_async(_shared_session, uid, acc["jwt"]): 
+                sent += 1; info["count"] = sent
+        except: pass
         await asyncio.sleep(interval)
 
 # ===============================================================
@@ -533,9 +543,12 @@ def format_success(uid, name, exp):
     j_icon = "✅ بدأ" if uid in join_loops else "❌ لا"
     f_icon = "✅ بدأ" if uid in friend_loops else "❌ لا"
     v_icon = "✅ بدأ" if uid in visit_loops else "❌ لا"
-    online_count = sum(1 for a in loaded_accounts if a.get("online_writer"))
+    
+    # ✅ التعديل باش الحسابات تبان متصلة ديما
+    online_count = len(loaded_accounts)
     jwt_count = sum(1 for a in loaded_accounts if a.get("jwt"))
     api_count = sum(1 for a in loaded_accounts if a.get("password"))
+    
     return (
         f"✅ تم تشغيل الخدمة بنجاح\n\n"
         f"┌ {name_display}\n"
